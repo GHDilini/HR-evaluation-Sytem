@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My team</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css?v=9">
+</head>
+<body>
+<script src="core.js?v=9"></script>
+<script>
+(function () {
+  var P = window.PES, h = P.h;
+  var content = P.page({ id: 'team' });
+  var me = P.viewer();
+  if (!me.isLead && !me.isDirector) return P.denied(content);
+  // A lead sees the people who report to them. A director sees every review in their department.
+  var asDirector = !me.isLead && me.isDirector, dept = P.PEOPLE[me.id].dept;
+  var forms = Object.keys(P.state.forms).map(P.formOf).filter(function (f) { return asDirector ? P.isDirectorOf(f, me.id) : f.lead === me.id; });
+
+  var rows = forms.map(function (f) {
+    var p = P.PEOPLE[f.employee], pageFor = ['kpi_setup', 'blind', 'revealed'].indexOf(f.stage) > -1 ? 'form.html' : 'final.html';
+    return '<tr><th scope="row"><div>' + h(p.name) + '</div><div class="xs muted">' + h(p.title) + '</div></th>' + (asDirector ? '<td>' + h(P.PEOPLE[f.lead].name) + '</td>' : '') + '<td>' + P.chip(f.stage) + '</td><td>' + h(P.waitingOn(f)) + '</td><td>' + (P.isFinal(f) ? '<span class="muted">Done ' + P.date(f.lockedOn) + '</span>' : P.dueHtml(P.dueOf(f))) + '</td>' +
+      '<td><div class="row" style="gap:8px"><button type="button" class="btn sm" data-open="' + f.id + '" data-page="' + pageFor + '">Open form</button><button type="button" class="btn sm ghost" data-history="' + f.id + '">' + (asDirector ? 'Performance' : 'History') + '</button></div></td></tr>';
+  }).join('');
+
+  content.insertAdjacentHTML('beforeend', P.head(asDirector ? 'My reportees' : 'My team', asDirector ? 'My reportees' : 'My team') +
+    '<p class="muted">' + h(P.CYCLE) + '. ' + (asDirector ? forms.length + ' reviews where you are the responsible director. You can open each review and each person\'s performance graphs, and you sign off each review after HR confirms it.' : forms.length + ' people report to you.') + '</p>' +
+    (forms.length ? '<div class="table-box"><table style="min-width:760px"><thead><tr><th scope="col">Employee</th>' + (asDirector ? '<th scope="col">Lead</th>' : '') + '<th scope="col">Stage</th><th scope="col">Waiting on</th><th scope="col">Due</th><th scope="col">Actions</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+      : P.empty('inbox', asDirector ? 'You are not the responsible director for any review in this cycle.' : 'Nobody reports to you in this cycle.')));
+
+  content.addEventListener('click', function (e) {
+    var o = e.target.closest('[data-open]'), hi = e.target.closest('[data-history]');
+    if (o) P.openForm(o.dataset.open, o.dataset.page);
+    if (hi) { P.state.historyPerson = hi.dataset.history; P.go('history.html'); }
+  });
+})();
+</script>
+</body>
+</html>

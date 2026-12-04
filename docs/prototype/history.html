@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Evaluation history</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css?v=9">
+</head>
+<body>
+<script src="core.js?v=9"></script>
+<script>
+/* Past evaluations as read-only pages, one year at a time. */
+(function () {
+  var P = window.PES, h = P.h;
+  var content = P.page({ id: 'history', narrow: true });
+  var me = P.viewer(), YEARS = [2026, 2025, 2024];
+
+  // Who this viewer may read: themselves, their current reports, or everyone for HR.
+  var allowed = Object.keys(P.state.forms).filter(function (id) { var f = P.formOf(id); return me.isHR || id === me.id || f.lead === me.id || P.isDirectorOf(f, me.id); });
+  var person = allowed.indexOf(P.state.historyPerson) > -1 ? P.state.historyPerson : (allowed.indexOf(me.id) > -1 ? me.id : allowed[0]);
+  if (!person) return P.denied(content);
+  if (!P.state.notes) P.state.notes = {};
+  var year = null;
+
+  function recordFor(id, y) {
+    if (y !== 2026) return (P.HISTORY[id] || {})[y] || null;
+    var f = P.formOf(id);
+    if (!f || f.stage !== 'locked') return null;
+    return {
+      cycle: P.CYCLE, lockedOn: f.lockedOn, meeting: f.meetingDate, lead: P.PEOPLE[f.lead].name, overall: f.final.overall.rating, avg: f.final.overall.avg, parts: f.final.overall, summary: f.final.summary,
+      reviewed: f.prevKpis.map(function (k, i) { return { name: k.name, target: k.target, status: f.final.kpi[i].status, rating: f.final.kpi[i].rating }; }), set: f.kpis,
+      comps: P.compsFor(f).map(function (c) { return [c.title, f.final.comp[c.id].rating, f.final.comp[c.id].comment]; }),
+      pdf: f.pdf, notes: [], form: f
+    };
+  }
+  function firstYearWithRecord() { for (var i = 0; i < YEARS.length; i++) if (recordFor(person, YEARS[i])) return YEARS[i]; return 2026; }
+
+  function recordHtml(r) {
+    var notes = r.notes.concat(P.state.notes[person + '-' + year] || []);
+    var out = '<div class="row between"><h2 style="font-size:20px">' + h(r.cycle) + '</h2><span class="chip ok lg">' + P.icon('check') + 'Review done on ' + P.date(r.lockedOn) + '</span></div>';
+    out += '<div class="row small muted" style="gap:8px 32px"><span>Lead: ' + h(r.lead) + '</span><span>Meeting: ' + P.date(r.meeting) + '</span><span>Role: ' + h(P.PEOPLE[person].title) + '</span></div>';
+    if (r.form) out += P.exportButtons(r.form);
+    out += '<section class="card"><h3>Overall final rating</h3>' + (r.avg ? P.overallHtml(r.avg, r.parts) : P.ratingHtml(r.overall)) + (r.summary ? '<p class="small pre">' + h(r.summary) + '</p>' : '') + '</section>';
+    out += '<section class="stack-md"><h3>Performance standards</h3><div class="table-box"><table style="min-width:600px"><thead><tr><th scope="col">Standard</th><th scope="col">Final rating</th><th scope="col">Comment</th></tr></thead><tbody>' +
+      r.comps.map(function (c) { return '<tr><th scope="row">' + h(c[0]) + '</th><td style="white-space:nowrap"><b class="num">' + c[1] + '</b> ' + h(P.ratingLabel(c[1])) + '</td><td class="pre">' + (c[2] ? h(c[2]) : '<span class="muted">No comment</span>') + '</td></tr>'; }).join('') + '</tbody></table></div></section>';
+    // Each cycle shows two lists: KPIs reviewed in it (set the year before) and KPIs set in it (reviewed the year after).
+    var next = recordFor(person, year + 1);
+    function kpiTable(rows, cell) { return '<div class="table-box"><table style="min-width:600px"><thead><tr><th scope="col">KPI</th><th scope="col">Target</th><th scope="col">Progress</th></tr></thead><tbody>' + rows.map(function (k, i) { return '<tr><th scope="row">' + h(k.name) + '</th><td>' + h(k.target) + '</td><td style="white-space:nowrap">' + cell(k, i) + '</td></tr>'; }).join('') + '</tbody></table></div>'; }
+    out += '<section class="stack-md"><h3>Progress on KPIs set in ' + (year - 1) + '</h3>' + (r.reviewed.length ? kpiTable(r.reviewed, function (k) { return P.statusHtml(k.status) + (k.rating ? ' <span class="small" style="margin-left:8px"><b class="num">' + k.rating + '</b> ' + h(P.ratingLabel(k.rating)) + '</span>' : ''); }) : '<p class="small muted">No KPIs were due for review in this cycle.</p>') + '</section>';
+    out += '<section class="stack-md"><h3>KPIs set for ' + (year + 1) + '</h3>' + (r.set.length ? kpiTable(r.set, function (k, i) { return next && next.reviewed[i] ? P.statusHtml(next.reviewed[i].status) : '<span class="chip">' + P.icon('clock') + 'Reviewed in ' + (year + 1) + '</span>'; }) : '<p class="small muted">No KPIs were set in this cycle.</p>') + '</section>';
+    out += P.pdfCard(r.pdf);
+    out += '<section class="stack-md"><div class="row between"><h3>Correction notes</h3>' + (me.isHR ? '<button type="button" class="btn sm" data-note>Add a correction note</button>' : '') + '</div>';
+    out += notes.length ? notes.map(function (n) { return '<div class="card soft" style="padding:16px 24px;gap:4px"><div class="xs muted">Added by HR on ' + P.date(n.on) + '</div><div class="small pre">' + h(n.text) + '</div></div>'; }).join('')
+      : '<p class="small muted">No correction notes. The locked ratings above are the record.</p>';
+    return out + '</section>';
+  }
+
+  // Performance growth: the overall final rating for each year. The current year joins the line once the lead has submitted the final ratings.
+  function growth() { return P.growthFor(person); }
+
+  // KPI progress across cycles: one row for each year the KPIs were set, one block for each KPI.
+  function kpiChart() {
+    var recs = YEARS.slice().reverse().map(function (y) { return { y: y, r: recordFor(person, y) }; }).filter(function (x) { return x.r; });
+    if (!recs.length) return '';
+    var rows = recs.map(function (x) { return { set: x.y - 1, reviewed: x.y, items: x.r.reviewed }; }).filter(function (x) { return x.items.length; });
+    var last = recs[recs.length - 1];
+    if (last.r.set.length) rows.push({ set: last.y, reviewed: last.y + 1, items: last.r.set.map(function (k) { return { name: k.name, target: k.target, status: null }; }) });
+    var order = ['met', 'partial', 'not_done', null], names = { met: 'Met', partial: 'Partially met', not_done: 'Not done' };
+    var done = 0, met = 0;
+    rows.forEach(function (row) { row.items.forEach(function (k) { if (k.status) { done++; if (k.status === 'met') met++; } }); });
+    var legend = P.KPI_STATUS.map(function (st) { return '<span class="row" style="gap:6px"><span class="kpi-key ' + st.v + '"></span>' + h(st.label) + '</span>'; }).join('') + '<span class="row" style="gap:6px"><span class="kpi-key pending"></span>Not reviewed yet</span>';
+    var body = rows.map(function (row) {
+      var sorted = row.items.slice().sort(function (a, b) { return order.indexOf(a.status) - order.indexOf(b.status); });
+      var blocks = sorted.map(function (k) {
+        var label = k.status ? names[k.status] : 'Reviewed in ' + row.reviewed;
+        return '<span class="kpi-block ' + (k.status || 'pending') + '" tabindex="0" role="img" aria-label="' + h(k.name + ': ' + label) + '" data-tip="' + h(k.name + '. Target: ' + k.target + '. ' + label + '.') + '"></span>';
+      }).join('');
+      var counts = order.map(function (st) { var n = row.items.filter(function (k) { return k.status === st; }).length; return n ? n + ' ' + (st ? names[st].toLowerCase() : 'not reviewed yet') : ''; }).filter(Boolean).join(', ');
+      return '<div class="kpi-row"><div class="kpi-year"><b>Set in ' + row.set + '</b><span class="xs muted">Reviewed in ' + row.reviewed + '</span></div><div class="kpi-bar">' + blocks + '</div><div class="small kpi-count">' + h(counts) + '</div></div>';
+    }).join('');
+    return '<section class="card" aria-label="KPI progress"><div class="row between"><div class="stack-sm"><h2>KPI progress</h2><p class="small muted">' + (done ? met + ' of ' + done + ' reviewed KPIs were met. ' : '') + 'Each block is one KPI. Hover over a block to see which one.</p></div></div>' +
+      '<div class="row small" style="gap:8px 20px">' + legend + '</div><div class="kpi-chart">' + body + '</div></section>';
+  }
+
+  // The History page lists the years. Each year's evaluation opens on its own page (history.html?year=2025).
+  function yearList() {
+    return '<section class="stack-md"><h2>Evaluations by year</h2>' + YEARS.map(function (y) {
+      var r = recordFor(person, y), f = P.formOf(person);
+      if (r) return '<a class="card year-link" href="history.html?year=' + y + '"><div class="row between"><div class="stack-sm"><h3>' + h(r.cycle) + '</h3><p class="small muted">Review done on ' + P.date(r.lockedOn) + '. Lead: ' + h(r.lead) + '. Overall final rating: ' + (r.avg ? r.avg.toFixed(1) : r.overall) + ' ' + h(P.ratingLabel(r.overall)) + '.</p></div><span class="btn sm">View evaluation</span></div></a>';
+      var why = y === 2026 && f && f.stage === 'closed_without_agreement' ? 'Closed without agreement on ' + P.date(f.closedOn) + '.' : y === 2026 ? 'In progress. It appears here once HR has confirmed it.' : 'No completed evaluation.';
+      return '<div class="card soft"><div class="stack-sm"><h3>' + y + ' annual review</h3><p class="small muted">' + h(why) + '</p></div></div>';
+    }).join('') + '</section>';
+  }
+  function render() {
+    var p = P.PEOPLE[person], r = year ? recordFor(person, year) : null, html;
+    if (year) {
+      document.title = year + ' evaluation - ' + p.name;
+      html = P.head('<a href="history.html">History</a> / ' + h(p.name) + ' / ' + year, year + ' evaluation');
+      html += '<p class="muted">A completed evaluation. Nothing here can be edited.</p>';
+      html += r ? recordHtml(r) : P.empty('inbox', 'No completed evaluation for ' + year, '<a class="btn" href="history.html">Back to History</a>');
+      if (r) html += '<a class="btn" href="history.html" style="align-self:flex-start">Back to History</a>';
+    } else {
+      html = P.head('History / ' + h(p.name), 'Evaluation history');
+      html += '<p class="muted">Performance growth, KPI progress and completed evaluations by year. The employee, their current lead, their director and HR can read these pages. Nothing here can be edited.</p>';
+      if (P.reviewScope() && person !== me.id) html += '<a class="btn sm" href="reviews.html" style="align-self:flex-start">Back to Employee reviews</a>';
+      var cur = P.formOf(person);
+      html += growth() + (cur ? P.analysisChart(cur) : '') + kpiChart() + yearList();
+    }
+    content.innerHTML = html;
+  }
+
+  content.addEventListener('click', function (e) {
+    var t = e.target.closest('button');
+    if (!t) return;
+    if (t.dataset.export) { var ef = P.formOf(person); if (t.dataset.export === 'excel') P.exportExcel(ef); else P.exportPdf(ef); }
+    else if ('pdf' in t.dataset) { P.audit('pdf.opened', P.PEOPLE[person].name); P.save(); P.pdfDialog(recordFor(person, year).pdf); }
+    else if ('note' in t.dataset) {
+      P.dialog({
+        title: 'Add a correction note', confirm: 'Add note', cancel: 'Cancel',
+        body: '<p>The note appears beside the record with today\'s date. The locked ratings stay unchanged, and the employee and lead are told.</p><div class="field"><label for="note-text">Correction</label><textarea class="input" id="note-text" rows="3" maxlength="4000"></textarea><div class="err" id="note-err" hidden role="alert">' + P.icon('error') + '<span>Write at least 10 characters.</span></div></div>',
+        onConfirm: function (dlg) {
+          var v = dlg.querySelector('#note-text').value.trim(), key = person + '-' + year;
+          if (v.length < 10) { dlg.querySelector('#note-err').hidden = false; return false; }
+          (P.state.notes[key] = P.state.notes[key] || []).push({ on: P.TODAY, text: v });
+          P.audit('correction.added', P.PEOPLE[person].name); P.save(); render(); P.toast('Correction note added');
+        }
+      });
+    }
+  });
+
+  year = Number(new URLSearchParams(window.location.search).get('year')) || null;
+  if (year && YEARS.indexOf(year) === -1) year = null;
+  render();
+})();
+</script>
+</body>
+</html>

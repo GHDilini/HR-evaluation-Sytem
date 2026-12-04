@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Final ratings</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css?v=9">
+</head>
+<body>
+<script src="core.js?v=9"></script>
+<script>
+/* Final ratings: the lead enters them, the employee confirms or returns them, HR handles disputes. */
+(function () {
+  var P = window.PES, h = P.h;
+  var f = P.currentForm(), role = P.roleOn(f);
+  var content = P.page({ id: !f ? 'tasks' : role === 'employee' ? 'mine' : role === 'lead' ? 'team' : role === 'director' ? 'tasks' : 'hr' });
+  if (!f || !role) return P.denied(content);
+
+  var emp = P.PEOPLE[f.employee], lead = P.PEOPLE[f.lead], comps = P.compsFor(f);
+  var NEED = 'Add a comment for ratings of 1, 2 or 5.';
+  var showErrors = false, errMap = {}, savedAt = P.clock(), agreed = false, needWhy = false;
+  var director = P.PEOPLE[P.directorOf(f)] || { name: 'the director', first: 'the director' };
+  var canSignOff = P.isDirectorOf(f);
+  var notice = content.innerHTML;
+
+  function fid(path) { return 'f-' + path.replace(/\./g, '-'); }
+  function blank(v) { return v === null || v === undefined || String(v).trim() === ''; }
+  function editable() { return role === 'lead' && f.stage === 'final_ratings'; }
+
+  /* ---------- validation for the lead's entry ---------- */
+  function collect() {
+    var out = [], fin = f.final;
+    function item(path, label, x) {
+      if (!x.rating) out.push({ path: path + '.rating', label: label, msg: 'Choose a rating.' });
+      if (P.needsText(x.rating) && blank(x.comment)) out.push({ path: path + '.comment', label: label, msg: NEED });
+    }
+    comps.forEach(function (c) { item('final.comp.' + c.id, c.label, fin.comp[c.id]); });
+    f.prevKpis.forEach(function (k, i) {
+      if (!fin.kpi[i].status) out.push({ path: 'final.kpi.' + i + '.status', label: k.name, msg: 'Choose Met, Partially met or Not done.' });
+      if (!fin.kpi[i].rating) out.push({ path: 'final.kpi.' + i + '.rating', label: k.name, msg: 'Choose a rating from 1 to 5.' });
+    });
+    if (blank(fin.summary)) out.push({ path: 'final.summary', label: 'Summary', msg: 'Write a short summary of what you agreed.' });
+    fin.dev.forEach(function (d, i) {
+      if (blank(d.objective)) out.push({ path: 'final.dev.' + i + '.objective', label: 'Objective ' + (i + 1), msg: 'Enter the objective.' });
+      if (blank(d.action)) out.push({ path: 'final.dev.' + i + '.action', label: 'Objective ' + (i + 1), msg: 'Enter an action for this objective.' });
+    });
+    return out;
+  }
+  function errFor(path) { var m = errMap[path]; return m && (showErrors || m === NEED) ? m : ''; }
+  function errDiv(path, msg) { return '<div class="err" id="' + fid(path) + '-err"' + (msg ? '' : ' hidden') + ' role="alert">' + P.icon('error') + '<span>' + h(msg || NEED) + '</span></div>'; }
+  function input(path, label, o) {
+    o = o || {};
+    var v = P.getPath(f, path), id = fid(path), err = errFor(path), cls = 'input' + (err ? ' invalid' : '');
+    var control = o.area ? '<textarea class="' + cls + '" id="' + id + '" data-path="' + path + '"' + (o.need ? ' data-need' : '') + ' rows="' + (o.rows || 2) + '" maxlength="4000">' + h(v) + '</textarea>'
+      : '<input class="' + cls + '" id="' + id + '" data-path="' + path + '" type="text" value="' + h(v) + '" maxlength="4000">';
+    return '<div class="field"><label for="' + id + '">' + h(label) + '</label>' + control + errDiv(path, err) + '</div>';
+  }
+  function rating(path, label, anchors) {
+    var id = fid(path) + '-l';
+    return '<div class="field" id="' + fid(path) + '"><div class="label" id="' + id + '">' + h(label) + '</div>' + P.scaleHtml(path, P.getPath(f, path), id, anchors) + errDiv(path, errFor(path)) + '</div>';
+  }
+  function status(path, label) {
+    var id = fid(path) + '-l';
+    return '<div class="field" id="' + fid(path) + '"><div class="label" id="' + id + '">' + h(label) + '</div>' + P.statusPick(path, P.getPath(f, path), id) + errDiv(path, errFor(path)) + '</div>';
+  }
+  function lvl(r) { return r ? r + ' ' + P.ratingLabel(r) : 'no rating'; }
+  function overallCard(lockIcon) {
+    var o = P.overallOf(f), left = o.total - o.done;
+    var how = 'Overall final rating = (' + o.wc + '% × average competency rating)' + (o.wo ? ' + (' + o.wo + '% × average objective rating)' : '') + '. Competencies are the performance standards' + (o.wo ? ', and objectives are last cycle\'s KPIs' : '') + '.';
+    return '<section class="card soft" id="overall-card"><h2>' + (lockIcon || '') + 'Overall final rating</h2>' +
+      (left ? '<p class="small muted">Worked out once every final rating is entered. ' + o.done + ' of ' + o.total + ' entered so far' + (o.comp ? ' (competencies average so far: ' + o.comp.toFixed(1) + (o.obj ? ', objectives average so far: ' + o.obj.toFixed(1) : '') + ')' : '') + '.</p>'
+        : P.overallHtml(o.avg, o)) + '<p class="small muted">' + how + ' It isn\'t entered by hand.</p></section>';
+  }
+
+  /* ---------- tabs: the page is split into short parts instead of one long scroll ---------- */
+  var tab = 0;
+  function tabList() {
+    var fin = f.final, cDone = comps.filter(function (c) { return fin.comp[c.id].rating; }).length, kDone = f.prevKpis.filter(function (k, i) { return fin.kpi[i].status && fin.kpi[i].rating; }).length;
+    var show = editable();
+    return [{ key: 'comp', name: 'Competencies', pager: 'final-comp-' + f.id, count: comps.length, note: show ? cDone + ' of ' + comps.length + ' done' : '' }]
+      .concat(f.prevKpis.length ? [{ key: 'obj', name: 'Objectives (KPIs)', pager: 'final-kpi-' + f.id, count: f.prevKpis.length, note: show ? kDone + ' of ' + f.prevKpis.length + ' done' : '' }] : [])
+      .concat([{ key: 'overall', name: 'Overall and summary' }]);
+  }
+  function footer(list, lastHtml, left) { return '<div class="row between" style="border-top:1px solid var(--border);padding-top:16px">' + (left || '<span></span>') + '<div class="row">' + P.stepNav(list, tab, lastHtml) + '</div></div>'; }
+  // Opens the tab and page that holds a field, used by the list of problems.
+  function goTo(path) {
+    var list = tabList(), m;
+    if ((m = /^final\.comp\.([a-z_]+)/.exec(path))) { tab = 0; P.setPage('final-comp-' + f.id, Math.floor(comps.map(function (c) { return c.id; }).indexOf(m[1]) / 3)); }
+    else if ((m = /^final\.kpi\.(\d+)/.exec(path))) { tab = 1; P.setPage('final-kpi-' + f.id, Math.floor(Number(m[1]) / 3)); }
+    else tab = list.length - 1;
+    render();
+    var el = document.getElementById(fid(path));
+    if (el) { el.scrollIntoView({ block: 'center' }); var focus = el.matches('input,textarea') ? el : el.querySelector('button,textarea,input'); if (focus) focus.focus(); }
+  }
+
+  /* ---------- the three columns: employee, lead, final ---------- */
+  function who(side) { return side === 'employee' ? (role === 'employee' ? 'You (employee)' : emp.first + ' (employee)') : (role === 'lead' ? 'You (lead)' : lead.first + ' (lead)'); }
+  function cell(label, inner, cls) { return '<div class="side' + (cls || '') + '"><div class="who">' + h(label) + '</div>' + inner + '</div>'; }
+  function note(v) { return blank(v) ? '' : '<p class="small pre">' + h(v) + '</p>'; }
+  function waitingCell() { return '<div class="small muted">Not entered yet</div>'; }
+  // While the meeting is still to be completed, only the lead sees the final column's values.
+  function laterCell() { return '<div class="small muted">' + P.icon('clock') + ' Shown after the meeting</div>'; }
+  // One card for each standard: what the employee chose, what the lead chose, and the final rating with its comment.
+  function standardsGrid(edit, hide) {
+    return '<h2>Competencies: performance standards <span class="muted" style="font-weight:400">(' + P.overallOf(f).wc + '% of the overall rating)</span></h2>' + P.pager('final-comp-' + f.id, comps.map(function (c) {
+      var e = f.sides.employee.comp[c.id], l = f.sides.lead.comp[c.id], fin = f.final.comp[c.id], p = 'final.comp.' + c.id;
+      var last = hide ? laterCell() : edit ? rating(p + '.rating', 'Level agreed in the meeting', P.ANCHORS[c.id]) + input(p + '.comment', 'Comment', { area: true, need: true })
+        : (fin.rating ? P.ratingHtml(fin.rating) + note(fin.comment) : waitingCell());
+      return '<section class="card"><div class="row between"><h3>' + h(c.title) + '</h3>' + (e.rating !== l.rating ? '<span class="badge">' + P.icon('diff') + 'Different rating</span>' : '') + '</div><div class="sides three">' +
+        cell(who('employee'), P.ratingHtml(e.rating) + note(e.example)) + cell(who('lead'), P.ratingHtml(l.rating) + note(l.example)) + cell('Final rating', last, ' final') + '</div></section>';
+    }), 3, 'standards');
+  }
+  function kpiGrid(edit, hide) {
+    if (!f.prevKpis.length) return '';
+    return '<h2>Objectives: last cycle\'s KPIs <span class="muted" style="font-weight:400">(' + P.WEIGHTS.obj + '% of the overall rating)</span></h2>' + P.pager('final-kpi-' + f.id, f.prevKpis.map(function (k, i) {
+      var e = f.sides.employee.kpi[i], l = f.sides.lead.kpi[i], fin = f.final.kpi[i], p = 'final.kpi.' + i;
+      var last = hide ? laterCell() : edit ? status(p + '.status', 'Progress agreed in the meeting') + rating(p + '.rating', 'Final rating, 1 to 5') + input(p + '.comment', 'Comment (optional)', { area: true })
+        : (fin.status || fin.rating ? '<div>' + P.statusHtml(fin.status) + '</div>' + (fin.rating ? P.ratingHtml(fin.rating) : '<div class="small muted">Rating not entered yet</div>') + note(fin.comment) : waitingCell());
+      return '<section class="card"><div class="stack-sm"><h3>' + h(k.name) + '</h3><p class="xs muted">Target: ' + h(k.target) + '</p></div><div class="sides three">' +
+        cell(who('employee'), '<div>' + P.statusHtml(e.status) + '</div>' + note(e.result)) + cell(who('lead'), '<div>' + P.statusHtml(l.status) + '</div>' + note(l.result)) + cell('Final progress and rating', last, ' final') + '</div></section>';
+    }), 3, 'KPIs');
+  }
+  // What the employee and HR see until the meeting is over: both reviews, with the final column held back.
+  // The lead fills in the final column during the meeting, and it is shown to everyone once the lead submits.
+  function watching() {
+    var list = tabList();
+    if (tab >= list.length) tab = 0;
+    var key = list[tab].key, out = P.tabsHtml(list, tab);
+    if (key === 'comp') out += standardsGrid(false, true);
+    else if (key === 'obj') out += kpiGrid(false, true);
+    else out += '<section class="card soft"><h2>Overall final rating</h2><p class="small muted">' + P.icon('clock') + ' Shown after the meeting, together with the final rating for each item.</p></section>';
+    return out + footer(list, '');
+  }
+
+  /* ---------- lead entry ---------- */
+  function editor() {
+    var fin = f.final, errs = collect(), n = fin.dev.length, out = '';
+    errMap = {};
+    errs.forEach(function (e) { errMap[e.path] = e.msg; });
+    out += P.banner('', 'info', 'Your meeting is set for ' + h(f.meetingPlan ? P.meetingText(f.meetingPlan) : P.date(f.meetingDate)) + '. In the meeting, enter the final rating you and ' + h(emp.first) + ' agree for each item, with a comment. Where you both chose the same level it is already filled in. Only you can see the final column for now. When you submit at the end of the meeting, the final ratings are shown to ' + h(emp.first) + ' and HR, and they can\'t be changed. Due ' + P.date(P.dueOf(f)) + '.');
+    if (showErrors && errs.length) out += '<div class="banner bad" role="alert" id="error-summary" tabindex="-1">' + P.icon('error', 'lg') + '<div class="stack-sm"><b>Fix ' + errs.length + (errs.length === 1 ? ' problem' : ' problems') + ' before you submit</b>' + errs.map(function (e) { return '<button type="button" class="btn sm ghost" data-goto="' + e.path + '" style="justify-content:flex-start;color:var(--primary);padding-left:0;text-align:left">' + h(e.label) + ': ' + h(e.msg) + '</button>'; }).join('') + '</div></div>';
+    var list = tabList();
+    if (tab >= list.length) tab = 0;
+    var key = list[tab].key;
+    out += P.tabsHtml(list, tab);
+    if (key === 'comp') out += standardsGrid(true);
+    else if (key === 'obj') out += kpiGrid(true);
+    else {
+      out += overallCard() + '<fieldset class="card"><legend>Summary</legend>' + input('final.summary', 'Summary of what you agreed', { area: true, rows: 3 }) + '</fieldset>';
+      out += '<h2>Development objectives</h2>' + fin.dev.map(function (d, i) {
+        return '<fieldset class="card"><legend>Objective ' + (i + 1) + '</legend>' + input('final.dev.' + i + '.objective', 'Objective') + input('final.dev.' + i + '.action', 'Action') + input('final.dev.' + i + '.support', 'Support (optional)') +
+          (n > 1 ? '<button type="button" class="btn sm" data-del-dev="' + i + '" style="align-self:flex-start">Remove this objective</button>' : '') + '</fieldset>';
+      }).join('');
+      out += '<button type="button" class="btn" data-add-dev style="align-self:flex-start"' + (n >= 3 ? ' disabled' : '') + '>Add another objective</button>';
+    }
+    out += footer(list, '<button type="button" class="btn primary" data-send>Submit agreed final ratings</button>',
+      '<div class="row"><span class="due" id="save-status">' + P.icon('check') + 'Saved at ' + savedAt + '</span><button type="button" class="btn sm" data-answers>See both sides</button></div>');
+    return out;
+  }
+
+  /* ---------- read-only record ---------- */
+  function table(head, rows) {
+    return '<div class="table-box"><table style="min-width:560px"><thead><tr><th scope="col">' + head + '</th><th scope="col">Final rating</th><th scope="col">Lead\'s comment</th></tr></thead><tbody>' +
+      rows.map(function (r) { return '<tr><th scope="row">' + h(r[0]) + '</th><td style="white-space:nowrap"><b class="num">' + r[1] + '</b> ' + h(P.ratingLabel(r[1])) + '</td><td class="pre">' + (blank(r[2]) ? '<span class="muted">No comment</span>' : h(r[2])) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+  }
+  function record() {
+    var fin = f.final, lockIcon = '';
+    var list = [{ key: 'overall', name: 'Overall' }, { key: 'analysis', name: 'Year comparison' }, { key: 'comp', name: 'Competencies' }].concat(f.prevKpis.length || f.kpis.length ? [{ key: 'kpi', name: 'KPIs' }] : []).concat([{ key: 'dev', name: 'Development' }]);
+    if (tab >= list.length) tab = 0;
+    var key = list[tab].key, out = P.tabsHtml(list, tab);
+    if (key === 'overall') out += overallCard(lockIcon) + '<section class="card"><h2>Summary</h2><p class="small pre">' + h(fin.summary) + '</p></section>' + P.pdfCard(f.pdf);
+    else if (key === 'analysis') out += P.analysisChart(f);
+    else if (key === 'comp') out += '<section class="stack-md"><h2>Competencies: performance standards</h2>' + table('Standard', comps.map(function (c) { return [c.title, fin.comp[c.id].rating, fin.comp[c.id].comment]; })) + '</section>';
+    else if (key === 'kpi') out += (f.prevKpis.length ? '<section class="stack-md"><h2>' + lockIcon + 'Progress on KPIs set in ' + (P.YEAR - 1) + '</h2><p class="small muted">These KPIs were set in the last cycle. This is the progress agreed in this evaluation.</p>' + '<div class="table-box"><table style="min-width:560px"><thead><tr><th scope="col">KPI</th><th scope="col">Target</th><th scope="col">Progress</th><th scope="col">Final rating</th><th scope="col">Lead\'s comment</th></tr></thead><tbody>' +
+      f.prevKpis.map(function (k, i) { return '<tr><th scope="row">' + h(k.name) + '</th><td>' + h(k.target) + '</td><td style="white-space:nowrap">' + P.statusHtml(fin.kpi[i].status) + '</td><td style="white-space:nowrap"><b class="num">' + (fin.kpi[i].rating || '') + '</b> ' + h(fin.kpi[i].rating ? P.ratingLabel(fin.kpi[i].rating) : '') + '</td><td class="pre">' + (blank(fin.kpi[i].comment) ? '<span class="muted">No comment</span>' : h(fin.kpi[i].comment)) + '</td></tr>'; }).join('') + '</tbody></table></div></section>' : '') + P.nextKpis(f, lockIcon);
+    else out += '<section class="card"><h2>' + lockIcon + 'Development objectives</h2>' + fin.dev.map(function (d, i) { return '<div class="stack-sm small"><div class="pre"><b>Objective ' + (i + 1) + ':</b> ' + h(d.objective) + '</div><div class="pre"><b>Action:</b> ' + h(d.action) + '</div>' + (blank(d.support) ? '' : '<div class="pre"><b>Support:</b> ' + h(d.support) + '</div>') + '</div>'; }).join('') + '</section>';
+    return out + footer(list, '');
+  }
+  // HR's step: discuss the agreed ratings with management, then confirm. The ratings themselves can't be edited here.
+  function hrPanel() {
+    return '<section class="card soft" id="hr-confirm"><div class="stack-sm"><h2>HR confirmation</h2><p class="small muted">' + h(emp.first) + ' and ' + h(lead.first) + ' agreed these final ratings on ' + P.date(f.final.sentOn) + '. Discuss them with management, then confirm. Confirming marks the review as done, and it can\'t be changed afterwards.</p></div>' +
+      '<div class="field"><label for="hr-note">Note from the HR and management discussion (optional)</label><textarea class="input" id="hr-note" data-path="final.hrNote" rows="3" maxlength="4000">' + h(f.final.hrNote || '') + '</textarea></div>' +
+      '<div class="row"><button type="button" class="btn primary" data-confirm>Confirm review</button></div></section>';
+  }
+  // The employee's step: read the final ratings, then agree or disagree. Disagreeing needs a comment.
+  function approvalPanel() {
+    return '<section class="card soft" id="emp-approval"><div class="stack-sm"><h2>Do you agree with these final ratings?</h2><p class="small muted">' + h(lead.first) + ' submitted them on ' + P.date(f.final.sentOn) + '. Choose Agree or Disagree. Your answer is shown to ' + h(lead.first) + ', HR and the director, and it can\'t be changed afterwards.</p></div>' +
+      '<div class="field"><label for="emp-comment">Your comment (required if you disagree)</label><textarea class="input' + (needWhy ? ' invalid' : '') + '" id="emp-comment" data-path="final.employeeComment" rows="3" maxlength="4000"' + (needWhy ? ' aria-describedby="emp-comment-err" aria-invalid="true"' : '') + '>' + h(f.final.employeeComment || '') + '</textarea>' +
+      '<div class="error" id="emp-comment-err"' + (needWhy ? '' : ' hidden') + '>' + P.icon('alert') + 'Add a comment saying why you disagree.</div></div>' +
+      '<div class="row"><button type="button" class="btn primary" data-decide="agree">Agree with final ratings</button><button type="button" class="btn" data-decide="disagree">Disagree with final ratings</button></div></section>';
+  }
+  function decisionCard() {
+    var d = f.final.decision;
+    if (!d) return '';
+    return '<section class="card soft"><h2>' + h(emp.first) + '\'s answer</h2><p class="small"><span class="due ' + (d.agreed ? '' : 'over') + '">' + P.icon(d.agreed ? 'check' : 'alert') + (d.agreed ? 'Agreed with the final ratings' : 'Disagreed with the final ratings') + '</span> <span class="muted">on ' + P.date(d.on) + '</span></p>' +
+      (blank(d.comment) ? '' : '<p class="small pre">' + h(d.comment) + '</p>') + '</section>';
+  }
+  // The director's step: the last sign-off after HR has confirmed.
+  function directorPanel() {
+    return '<section class="card soft" id="dir-signoff"><div class="stack-sm"><h2>Director sign-off</h2><p class="small muted">HR confirmed this review on ' + P.date(f.final.confirmedOn) + '. Signing off marks the review as done, and it can\'t be changed afterwards.</p></div>' +
+      '<div class="field"><label for="dir-note">Note from the director (optional)</label><textarea class="input" id="dir-note" data-path="final.directorNote" rows="3" maxlength="4000">' + h(f.final.directorNote || '') + '</textarea></div>' +
+      '<div class="row"><button type="button" class="btn primary" data-signoff>Sign off review</button></div></section>';
+  }
+  function directorNoteCard() { return blank(f.final.directorNote) ? '' : '<section class="card soft"><h2>Note from the director</h2><p class="small pre">' + h(f.final.directorNote) + '</p></section>'; }
+  function hrNoteCard() { return blank(f.final.hrNote) ? '' : '<section class="card soft"><h2>Note from HR</h2><p class="small pre">' + h(f.final.hrNote) + '</p></section>'; }
+
+  /* ---------- page ---------- */
+  function body() {
+    var st = f.stage, e = emp.first;
+    if (!f.final) return P.banner('', 'info', 'Final ratings start after both sides have submitted and the lead has recorded the meeting date. This form is in ' + h(P.STAGES[st].label) + '.') + '<button type="button" class="btn" data-answers style="align-self:flex-start">Open the form</button>';
+    if (editable()) return editor();
+    if (st === 'final_ratings') return P.banner('', 'clock', (f.meetingPlan ? 'The meeting is set for ' + h(P.meetingText(f.meetingPlan)) + '. ' : '') + (role === 'employee' ? 'Your lead enters the final ratings you agree during the meeting. They are shown here after the meeting, once your lead submits them.' : h(lead.name) + ' enters the final ratings during the meeting. They are shown here after the meeting, once they are submitted.')) + watching();
+    var sentLine = 'Final ratings submitted by ' + h(lead.first) + ' on ' + P.date(f.final.sentOn) + '. ';
+    if (st === 'employee_approval') {
+      if (role === 'employee') return P.banner('', 'info', sentLine + 'Read them, then choose Agree or Disagree at the bottom of this page. Due ' + P.date(P.dueOf(f)) + '.') + record() + approvalPanel();
+      return P.banner('', 'clock', sentLine + h(e) + ' is reading them, and will agree or disagree. HR confirms after that.') + record();
+    }
+    var d = f.final.decision, saidLine = d ? h(e) + (d.agreed ? ' agreed with them' : ' disagreed with them') + ' on ' + P.date(d.on) + '. ' : '';
+    if (st === 'awaiting_confirmation') {
+      if (role === 'hr') return P.banner(d && !d.agreed ? 'warn' : '', d && !d.agreed ? 'alert' : 'info', sentLine + saidLine + 'Discuss them with management, then confirm the review at the bottom of this page. Due ' + P.date(P.dueOf(f)) + '.') + record() + decisionCard() + hrPanel();
+      return P.banner('', 'clock', sentLine + (role === 'employee' ? 'You ' + (d && d.agreed ? 'agreed' : 'disagreed') + ' with them. ' : saidLine) + 'HR is now confirming them with management.') + record() + decisionCard();
+    }
+    if (st === 'director_signoff') {
+      var confLine = 'HR confirmed this review on ' + P.date(f.final.confirmedOn) + '. ';
+      if (canSignOff) return P.banner('', 'info', confLine + saidLine + 'Read the final ratings, then sign off at the bottom of this page. Due ' + P.date(P.dueOf(f)) + '.') + record() + decisionCard() + hrNoteCard() + directorPanel();
+      return P.banner('', 'clock', confLine + 'It is now with ' + h(director.name) + ' for director sign-off. You\'ll be notified when the review is done.') + record() + decisionCard() + hrNoteCard();
+    }
+    return P.banner('ok', 'check', '<b>Review done.</b> Signed off by ' + h(director.name) + ' on ' + P.date(f.lockedOn) + '. Nobody can change it. It now appears in History.') + P.exportButtons(f) + record() + decisionCard() + hrNoteCard() + directorNoteCard() + '<button type="button" class="btn" data-history style="align-self:flex-start">Open History</button>';
+  }
+  function render() {
+    var crumbs = role === 'employee' ? '<a href="tasks.html">My evaluations</a> / ' + h(P.CYCLE) + ' / Final ratings' : role === 'lead' ? '<a href="team.html">My team</a> / ' + h(emp.name) + ' / Final ratings' : '<a href="hr.html">HR</a> / ' + h(emp.name) + ' / Final ratings';
+    content.innerHTML = P.head(crumbs, role === 'employee' ? 'Your final ratings' : 'Final ratings for ' + emp.name, P.chip(f.stage, true)) + notice + P.detailsCard(f) + (f.final ? P.levelsCard() : '') + P.progress(f) + body();
+    notice = '';
+  }
+  function saved() { P.save(); savedAt = P.clock(); var el = document.getElementById('save-status'); if (el) el.innerHTML = P.icon('check') + 'Saved at ' + savedAt; }
+  function top() { window.scrollTo(0, 0); }
+  function done(html, tone, iconName) { showErrors = false; tab = 0; agreed = false; notice = html ? P.banner(tone || 'ok', iconName || 'check', html) : ''; P.save(); render(); top(); }
+  content.addEventListener('input', function (e) {
+    var path = e.target.dataset.path;
+    if (!path) return;
+    if (P.isFinal(f)) return; // a locked form never changes
+    P.setPath(f, path, e.target.value);
+    if (e.target.hasAttribute('data-need')) {
+      var need = P.needsText(P.getPath(f, path.replace(/\.comment$/, '.rating'))) && blank(e.target.value);
+      document.getElementById(e.target.id + '-err').hidden = !need; e.target.classList.toggle('invalid', need);
+    }
+    saved();
+  });
+  content.addEventListener('click', function (e) {
+    var t = e.target.closest('button');
+    if (!t) return;
+    var d = t.dataset;
+    if (d.tab !== undefined) { tab = Number(d.tab); var tl = editable() || f.stage === 'final_ratings' ? tabList() : []; if (tl[tab] && tl[tab].pager) P.setPage(tl[tab].pager, 0); render(); P.toTabs(); }
+    else if (d.pageKey) { P.setPage(d.pageKey, Number(d.pageTo)); render(); P.toTabs(); }
+    else if (d.goto) goTo(d.goto);
+    else if (d.status && editable()) { P.setPath(f, d.status, d.v); saved(); render(); var st = content.querySelector('[data-status="' + d.status + '"][data-v="' + d.v + '"]'); if (st) st.focus(); }
+    else if (d.rate && editable()) { P.setPath(f, d.rate, Number(d.v)); saved(); render(); var again = content.querySelector('[data-rate="' + d.rate + '"][data-v="' + d.v + '"]'); if (again) again.focus(); }
+    else if ('addDev' in d && editable()) { f.final.dev.push({ objective: '', action: '', support: '' }); saved(); render(); }
+    else if (d.delDev !== undefined && editable()) { f.final.dev.splice(Number(d.delDev), 1); saved(); render(); }
+    else if ('answers' in d) P.openForm(f.id, 'form.html');
+    else if ('history' in d) { P.state.historyPerson = f.employee; P.go('history.html?year=' + P.YEAR); }
+    else if ('pdf' in d) { P.audit('pdf.opened', emp.name); P.save(); P.pdfDialog(f.pdf); }
+    else if (d.export) { if (d.export === 'excel') P.exportExcel(f); else P.exportPdf(f); }
+    else if ('send' in d) send();
+    else if ('confirm' in d) confirm();
+    else if (d.decide) decide(d.decide === 'agree');
+    else if ('signoff' in d) signoff();
+  });
+
+  function send() {
+    showErrors = true;
+    if (collect().length) { render(); top(); var s = document.getElementById('error-summary'); if (s) s.focus(); return; }
+    var o = P.overallOf(f);
+    P.dialog({
+      title: 'Submit the agreed final ratings?', confirm: 'Submit final ratings', cancel: 'Keep editing',
+      body: '<p>The overall final rating is <b>' + o.avg.toFixed(1) + ' out of 5 (' + h(P.ratingLabel(o.level)) + ')</b>.</p><p>Submit when the meeting is over. It means you and ' + h(emp.first) + ' have agreed these ratings. They can\'t be changed afterwards. ' + h(emp.first) + ' is then asked to agree or disagree, before HR confirms.</p>',
+      onConfirm: function () {
+        f.final.overall = { rating: o.level, avg: o.avg, comp: o.comp, obj: o.obj, wc: o.wc, wo: o.wo }; f.final.sentOn = P.TODAY;
+        P.move(f, 'employee_approval'); P.audit('final.submitted', emp.name);
+        P.notify(f.employee, 'Your final ratings from the meeting are ready. Read them, then agree or disagree.', f.id, 'final.html');
+        done('<b>Final ratings submitted.</b> They can no longer be changed. ' + h(emp.first) + ' has been asked to agree or disagree.');
+      }
+    });
+  }
+  // The employee agrees or disagrees with the submitted final ratings. Disagreeing needs a comment.
+  function decide(agree) {
+    if (role !== 'employee' || f.stage !== 'employee_approval') return;
+    var why = (f.final.employeeComment || '').trim();
+    needWhy = !agree && !why;
+    if (needWhy) { render(); var box = document.getElementById('emp-comment'); if (box) box.focus(); return; }
+    P.dialog({
+      title: agree ? 'Agree with the final ratings?' : 'Disagree with the final ratings?', confirm: agree ? 'Agree' : 'Disagree', cancel: 'Go back',
+      body: '<p>Your answer' + (why ? ' and comment are' : ' is') + ' shown to ' + h(lead.first) + ', HR and the director. You can\'t change it afterwards.</p>' + (agree ? '' : '<p>The final ratings stay as they are. HR sees that you disagree, and discusses it with management before confirming.</p>'),
+      onConfirm: function () {
+        f.final.decision = { agreed: agree, comment: why, on: P.TODAY };
+        P.move(f, 'awaiting_confirmation'); P.audit(agree ? 'final.agreed' : 'final.disagreed', emp.name);
+        var said = emp.name + (agree ? ' agreed with' : ' disagreed with') + ' the final ratings.';
+        P.hrPeople().forEach(function (id) { P.notify(id, said + ' Discuss them with management and confirm the review.', f.id, 'final.html'); });
+        P.notify(f.lead, said + ' HR is now confirming the review.', f.id, 'final.html');
+        done('<b>Your answer is recorded: you ' + (agree ? 'agreed' : 'disagreed') + '.</b> HR has been notified, and confirms the review next.');
+      }
+    });
+  }
+  function signoff() {
+    if (!canSignOff || f.stage !== 'director_signoff') return;
+    P.dialog({
+      title: 'Sign off this review?', confirm: 'Sign off review', cancel: 'Go back',
+      body: '<p>This marks the review for ' + h(emp.name) + ' as done. It can\'t be changed afterwards, and ' + h(emp.first) + ', ' + h(lead.first) + ' and HR are notified.</p>',
+      onConfirm: function () {
+        f.final.signedOffOn = P.TODAY; f.final.signedOffBy = P.state.viewer; f.lockedOn = P.TODAY; P.move(f, 'locked'); P.audit('director.signed_off', emp.name);
+        P.notify(f.employee, director.name + ' has signed off your ' + P.CYCLE + '. Your review is done and is now in History.', f.id, 'final.html');
+        if (f.lead !== P.state.viewer) P.notify(f.lead, director.name + ' has signed off the ' + P.CYCLE + ' for ' + emp.name + '. The review is done.', f.id, 'final.html');
+        P.hrPeople().forEach(function (id) { P.notify(id, director.name + ' has signed off the ' + P.CYCLE + ' for ' + emp.name + '. The review is done.', f.id, 'final.html'); });
+        done('');
+      }
+    });
+  }
+  function confirm() {
+    if (role !== 'hr' || f.stage !== 'awaiting_confirmation') return;
+    P.dialog({
+      title: 'Confirm this review?', confirm: 'Confirm review', cancel: 'Go back',
+      body: '<p>This confirms the review for ' + h(emp.name) + ' and sends it to ' + h(director.name) + ' for director sign-off. ' + h(emp.first) + ' and ' + h(lead.first) + ' are notified.</p>',
+      onConfirm: function () {
+        f.final.confirmedOn = P.TODAY; P.move(f, 'director_signoff'); P.audit('hr.confirmed', emp.name);
+        if (P.directorOf(f)) P.notify(P.directorOf(f), 'HR has confirmed the ' + P.CYCLE + ' for ' + emp.name + '. Read the final ratings and sign off the review.', f.id, 'final.html');
+        P.notify(f.employee, 'HR has confirmed your ' + P.CYCLE + '. It is now with ' + director.name + ' for director sign-off.', f.id, 'final.html');
+        P.notify(f.lead, 'HR has confirmed the ' + P.CYCLE + ' for ' + emp.name + '. It is now with ' + director.name + ' for director sign-off.', f.id, 'final.html');
+        done('');
+      }
+    });
+  }
+
+  render();
+})();
+</script>
+</body>
+</html>

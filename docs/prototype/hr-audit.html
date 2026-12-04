@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audit log</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css?v=9">
+</head>
+<body>
+<script src="core.js?v=9"></script>
+<script>
+(function () {
+  var P = window.PES, h = P.h;
+  var content = P.page({ id: 'hr-audit' });
+  if (!P.viewer().isHR) return P.denied(content);
+
+  var unit = P.hrUnit();
+  // Events about this department's people, plus events that are not about one person (such as a sync of this department).
+  var names = {}; P.companyRows().forEach(function (r) { names[r.employee] = r.unit; });
+  P.UNITS.forEach(function (u) { ((P.state.uploaded || {})[u.key] || []).forEach(function (x) { names[x.name] = u.name; }); });
+  var log = P.state.audit.filter(function (a) { return names[a.about] ? names[a.about] === unit.name : (!/^Inivos /.test(a.about) || a.about === unit.name); });
+  var events = log.map(function (a) { return a.event; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).sort();
+  var filter = { q: '', event: '', result: '' };
+
+  function tableHtml() {
+    var q = filter.q.toLowerCase();
+    var list = log.filter(function (a) { return (!filter.event || a.event === filter.event) && (!filter.result || a.result === filter.result) && (!q || (a.who + ' ' + a.about + ' ' + a.event).toLowerCase().indexOf(q) > -1); });
+    if (!list.length) return P.empty('inbox', 'No events match these filters');
+    return '<div class="table-box"><table style="min-width:760px"><thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">Event</th><th scope="col">About</th><th scope="col">Result</th></tr></thead><tbody>' +
+      list.map(function (a) {
+        var p = a.at.split(' ');
+        return '<tr><td class="num" style="white-space:nowrap">' + P.date(p[0]) + ', ' + h(p[1]) + '</td><th scope="row">' + h(a.who) + '</th><td><code>' + h(a.event) + '</code></td><td>' + h(a.about) + '</td><td>' +
+          (a.result === 'Allowed' ? '<span class="chip ok">' + P.icon('check') + 'Allowed</span>' : '<span class="chip bad">' + P.icon('x') + 'Refused</span>') + '</td></tr>';
+      }).join('') + '</tbody></table></div><p class="small muted">' + list.length + ' of ' + log.length + ' events. The log never contains answers, ratings or comments, and nobody can edit it.</p>';
+  }
+
+  content.insertAdjacentHTML('beforeend', P.head('<a href="hr.html">' + h(unit.name) + '</a> / Audit log', h(unit.name) + ': Audit log') +
+    '<p class="muted">Every important action is recorded here, including refused attempts. Actions you take in this prototype appear at the top.</p>' +
+    '<div class="row" style="align-items:flex-end;gap:16px"><div class="field" style="flex:1 1 220px;max-width:320px"><label for="a-q">Search</label><input class="input" id="a-q" type="search" placeholder="Name or event"></div>' +
+    '<div class="field" style="flex:0 1 220px"><label for="a-event">Event</label><select class="input" id="a-event"><option value="">All events</option>' + events.map(function (e) { return '<option>' + h(e) + '</option>'; }).join('') + '</select></div>' +
+    '<div class="field" style="flex:0 1 160px"><label for="a-result">Result</label><select class="input" id="a-result"><option value="">All results</option><option>Allowed</option><option>Refused</option></select></div></div><div id="rows" class="stack-md"></div>');
+  var box = document.getElementById('rows');
+  function update() {
+    filter.q = document.getElementById('a-q').value;
+    filter.event = document.getElementById('a-event').value;
+    filter.result = document.getElementById('a-result').value;
+    box.innerHTML = tableHtml();
+  }
+  content.addEventListener('input', update);
+  content.addEventListener('change', update);
+  update();
+})();
+</script>
+</body>
+</html>

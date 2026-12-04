@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My tasks</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css?v=9">
+</head>
+<body>
+<script src="core.js?v=9"></script>
+<script>
+(function () {
+  var P = window.PES, h = P.h;
+  var content = P.page({ id: 'tasks', narrow: true });
+  var tasks = P.tasksFor(P.state.viewer);
+  var todo = tasks.filter(function (t) { return t.act; }), waiting = tasks.filter(function (t) { return !t.act; });
+
+  function card(t, i, first) {
+    var open = '<button type="button" class="btn' + (first ? ' primary' : '') + '" data-open="' + i + '">' + h(t.button || 'View') + '</button>';
+    return '<div class="card' + (t.act ? '' : ' soft') + '"><div class="row between"><div class="stack-sm grow">' +
+      '<div class="row" style="gap:8px">' + (t.act ? '<span class="badge">Needs your action</span>' : '') + P.chip(t.form.stage) + '</div>' +
+      '<h2 style="font-size:20px">' + h(t.title) + '</h2><p class="small muted">' + h(P.CYCLE) + '. ' + h(t.help) + '</p>' +
+      (t.act ? P.dueHtml(t.due) : '') + '</div>' + open + '</div></div>';
+  }
+
+  // Performance from the first evaluation to the current one, shown as soon as the page loads.
+  // An employee sees their own. HR and directors choose an employee by name.
+  var hasOwn = !!P.formOf(P.state.viewer), scope = P.reviewScope();
+  function chartBlock() {
+    var out = hasOwn ? P.growthFor(P.state.viewer) + '<div class="row"><button type="button" class="btn sm" data-full-history>Open my full history</button></div>' : '';
+    if (scope) out += '<section class="card soft"><div class="row between"><div class="stack-sm"><h2>Employee reviews</h2><p class="small muted">The performance of ' + (scope.all ? 'every employee' : 'each employee you are the responsible director for') + ', from the first evaluation to the current one.</p></div><a class="btn" href="reviews.html">Open Employee reviews</a></div></section>';
+    return out;
+  }
+  var html = P.head('My tasks', 'My tasks') + '<div id="chart-box" class="stack-md">' + chartBlock() + '</div>';
+  // Notifications for this person, newest first. They count as seen once this page has shown them.
+  var notices = P.noticesFor(P.state.viewer);
+  if (notices.length) {
+    html += '<section class="stack-md" aria-label="Notifications"><h2>Notifications</h2>' + notices.slice(0, 5).map(function (n) {
+      return '<div class="card' + (n.read ? ' soft' : '') + '" style="padding:16px 24px"><div class="row between"><div class="stack-sm grow"><div class="row" style="gap:8px">' + (n.read ? '' : '<span class="badge">New</span>') + '<span class="xs muted">' + P.date(n.on) + '</span></div><p class="small">' + h(n.text) + '</p></div><button type="button" class="btn sm" data-notice="' + P.state.notices.indexOf(n) + '">Open</button></div></div>';
+    }).join('') + '</section>';
+  }
+  html += '<p class="muted">' + (todo.length ? todo.length + (todo.length === 1 ? ' form needs' : ' forms need') + ' your action. The most urgent is first.' : 'Nothing is waiting for you right now.') + '</p>';
+  html += '<section class="stack-md"><h2>Needs your action</h2>';
+  html += todo.length ? todo.map(function (t, i) { return card(t, tasks.indexOf(t), i === 0); }).join('') : P.empty('inbox', 'You\'re all caught up. Nothing needs your action.');
+  html += '</section>';
+  if (waiting.length) html += '<section class="stack-md"><h2>Waiting on others</h2>' + waiting.map(function (t) { return card(t, tasks.indexOf(t), false); }).join('') + '</section>';
+  content.insertAdjacentHTML('beforeend', html);
+  notices.forEach(function (n) { n.read = true; }); P.save();
+
+  content.addEventListener('click', function (e) {
+    if (e.target.closest('[data-full-history]')) { P.state.historyPerson = P.state.viewer; return P.go('history.html'); }
+    var nb = e.target.closest('[data-notice]');
+    if (nb) { var n = P.state.notices[Number(nb.dataset.notice)]; return P.openForm(n.form, n.page); }
+    var b = e.target.closest('[data-open]');
+    if (b) { var t = tasks[Number(b.dataset.open)]; P.openForm(t.form.id, t.page); }
+  });
+})();
+</script>
+</body>
+</html>

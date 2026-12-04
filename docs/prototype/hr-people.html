@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>People and sync</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css?v=9">
+</head>
+<body>
+<script src="core.js?v=9"></script>
+<script>
+/* People and sync: who works in this department. Details normally come from the HR system.
+   When the HR system can't be reached, HR uploads a CSV file of employees instead. */
+(function () {
+  var P = window.PES, h = P.h;
+  var content = P.page({ id: 'hr-people' });
+  if (!P.viewer().isHR) return P.denied(content);
+
+  var unit = P.hrUnit();
+  if (!P.state.uploaded) P.state.uploaded = {};
+  if (!P.state.uploaded[unit.key]) P.state.uploaded[unit.key] = [];
+  var uploaded = P.state.uploaded[unit.key];
+
+  // People in this department: those with their own records, the sample rows, then anyone uploaded from a file.
+  function peopleList() {
+    var base = Object.keys(P.PEOPLE).filter(function (id) { var p = P.PEOPLE[id]; return p.dept === 'Human Resources' || P.unitOfTeam(p.dept) === unit.name; })
+      .map(function (id) { var p = P.PEOPLE[id]; return { name: p.name, email: p.email, title: p.title, lead: p.lead ? P.PEOPLE[p.lead].name : 'None', director: p.director ? P.PEOPLE[p.director].name : 'None', invite: 'accepted', source: 'HR system' }; })
+      .concat(P.companyRows().filter(function (r) { return !r.id && r.unit === unit.name; }).map(function (r, i) { return { name: r.employee, email: r.employee.toLowerCase().replace(/ /g, '.') + '@example.test', title: r.title, lead: r.lead, director: r.director, invite: i === 7 ? 'sent' : 'accepted', source: 'HR system' }; }));
+    uploaded.forEach(function (u) {
+      var row = { name: u.name, email: u.email, title: u.title, lead: nameFor(u.lead), director: nameFor(u.director), invite: u.invite || 'not_sent', source: 'File upload', status: u.status, key: u.id };
+      var at = -1; base.forEach(function (b, i) { if (b.email.toLowerCase() === u.email.toLowerCase()) at = i; });
+      if (at > -1) { row.invite = base[at].invite; base[at] = row; } else base.push(row);
+    });
+    return base;
+  }
+  // Every email the system already knows, mapped to a name: used to check leads and directors in a file.
+  function knownPeople() {
+    var map = {};
+    Object.keys(P.PEOPLE).forEach(function (id) { map[P.PEOPLE[id].email.toLowerCase()] = { name: P.PEOPLE[id].name, director: !!P.PEOPLE[id].isDirector }; });
+    Object.keys(P.state.uploaded).forEach(function (k) { P.state.uploaded[k].forEach(function (u) { map[u.email.toLowerCase()] = { name: u.name, director: /director/i.test(u.title) }; }); });
+    return map;
+  }
+  function nameFor(email) { var k = knownPeople()[String(email || '').toLowerCase()]; return k ? k.name : (email || 'None'); }
+
+  /* ---------- the file ---------- */
+  var COLS = [
+    { key: 'id', label: 'Employee ID', need: true },
+    { key: 'name', label: 'Full name', need: true },
+    { key: 'email', label: 'Company email', need: true },
+    { key: 'title', label: 'Job title', need: true },
+    { key: 'dept', label: 'Department', need: true },
+    { key: 'team', label: 'Team', need: true },
+    { key: 'lead', label: 'Lead email', need: true },
+    { key: 'director', label: 'Responsible director email', need: true },
+    { key: 'client', label: 'Client or project', need: false },
+    { key: 'start', label: 'Start date', need: true },
+    { key: 'status', label: 'Employment status', need: true }
+  ];
+  var STATUSES = ['active', 'on_leave', 'terminated'];
+  var DOMAIN = 'example.test'; // the approved company email domain in this demo
+  var MAX_BYTES = 2 * 1024 * 1024, MAX_ROWS = 1000;
+
+  function csvCell(v) { v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+  function templateCsv() {
+    var ex = unit.key === 'tech'
+      ? [['E2101', 'Sample Person One', 'sample.one@example.test', 'Software Engineer', 'Inivos Tech', 'Engineering', 'ayesha.fernando@example.test', 'chamari.dissanayake@example.test', 'Brave', '2026-11-03', 'active'],
+         ['E2102', 'Sample Person Two', 'sample.two@example.test', 'QA Engineer', 'Inivos Tech', 'Quality Assurance', 'ayesha.fernando@example.test', 'sunil.amarasinghe@example.test', 'ICT', '2026-11-10', 'active']]
+      : [['E3101', 'Sample Person One', 'sample.one@example.test', 'Business Analyst', 'Inivos Consultancy', 'Delivery', 'malini.wijeratne@example.test', 'malini.wijeratne@example.test', 'Inivos Tech', '2026-11-03', 'active']];
+    return [COLS.map(function (c) { return c.label; })].concat(ex).map(function (r) { return r.map(csvCell).join(','); }).join('\r\n') + '\r\n';
+  }
+  // Reads a CSV file: handles quoted values, commas and line breaks inside quotes, and the byte-order mark Excel adds.
+  function parseCsv(text) {
+    text = text.replace(/^﻿/, '');
+    var rows = [], row = [], cell = '', q = false;
+    for (var i = 0; i < text.length; i++) {
+      var ch = text[i];
+      if (q) {
+        if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+        else cell += ch;
+      } else if (ch === '"') q = true;
+      else if (ch === ',') { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+    if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter(function (r) { return r.some(function (c) { return c.trim() !== ''; }); });
+  }
+  // Checks every row and says exactly what is wrong, so HR can fix the file and upload it again.
+  function check(rows) {
+    var out = { fileError: '', good: [], bad: [], added: 0, updated: 0 };
+    if (!rows.length) { out.fileError = 'The file is empty.'; return out; }
+    var head = rows[0].map(function (c) { return c.trim().toLowerCase(); }), idx = {};
+    var missing = COLS.filter(function (c) { idx[c.key] = head.indexOf(c.label.toLowerCase()); return idx[c.key] < 0; });
+    if (missing.length) { out.fileError = 'The first row must hold the column names from the template. Missing: ' + missing.map(function (c) { return c.label; }).join(', ') + '.'; return out; }
+    if (rows.length - 1 > MAX_ROWS) { out.fileError = 'The file has ' + (rows.length - 1) + ' rows. Upload at most ' + MAX_ROWS + ' at a time.'; return out; }
+    var known = knownPeople(), inFile = {}, seenId = {}, seenEmail = {};
+    rows.slice(1).forEach(function (r) { var e = (r[idx.email] || '').trim().toLowerCase(); if (e) inFile[e] = true; });
+    var existingIds = {}; Object.keys(P.state.uploaded).forEach(function (k) { P.state.uploaded[k].forEach(function (u) { existingIds[u.id] = u.email.toLowerCase(); }); });
+    rows.slice(1).forEach(function (r, n) {
+      var v = {}, errs = [];
+      COLS.forEach(function (c) { v[c.key] = (r[idx[c.key]] || '').trim(); if (c.need && !v[c.key]) errs.push(c.label + ' is empty'); });
+      var email = v.email.toLowerCase();
+      if (v.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.email)) errs.push('Company email is not a valid address');
+      else if (v.email && email.split('@')[1] !== DOMAIN) errs.push('Company email must end in @' + DOMAIN);
+      if (v.id && seenId[v.id]) errs.push('Employee ID ' + v.id + ' appears twice in the file');
+      if (email && seenEmail[email]) errs.push('Company email appears twice in the file');
+      if (v.id && existingIds[v.id] && existingIds[v.id] !== email) errs.push('Employee ID ' + v.id + ' already belongs to ' + existingIds[v.id]);
+      if (v.dept && v.dept !== unit.name) errs.push('Department is "' + v.dept + '". Upload this person on the ' + v.dept + ' page');
+      if (v.lead && !known[v.lead.toLowerCase()] && !inFile[v.lead.toLowerCase()]) errs.push('Lead email ' + v.lead + ' does not match anyone');
+      if (v.lead && v.lead.toLowerCase() === email) errs.push('An employee can\'t be their own lead');
+      if (v.director && !known[v.director.toLowerCase()] && !inFile[v.director.toLowerCase()]) errs.push('Responsible director email ' + v.director + ' does not match anyone');
+      if (v.start && (!/^\d{4}-\d{2}-\d{2}$/.test(v.start) || isNaN(Date.parse(v.start)))) errs.push('Start date must look like 2026-11-03');
+      if (v.status && STATUSES.indexOf(v.status.toLowerCase()) < 0) errs.push('Employment status must be active, on_leave or terminated');
+      if (v.client && P.CLIENTS.indexOf(v.client) < 0) errs.push('Client or project must be one of: ' + P.CLIENTS.join(', '));
+      if (v.id) seenId[v.id] = true; if (email) seenEmail[email] = true;
+      v.line = n + 2; v.status = v.status.toLowerCase();
+      if (errs.length) out.bad.push({ line: v.line, name: v.name || '(no name)', errs: errs });
+      else { v.isNew = !known[email]; if (v.isNew) out.added++; else out.updated++; out.good.push(v); }
+    });
+    return out;
+  }
+
+  /* ---------- page ---------- */
+  var syncing = false, result = '', lastSync = '2 Nov 2026 at 02:00', panel = false, preview = null, fileName = '';
+
+  function uploadPanel() {
+    var out = '<section class="card" id="upload" aria-label="Upload employees"><div class="row between"><div class="stack-sm"><h2>Upload employees from a file</h2><p class="small muted">Use this when the HR system can\'t be reached. Uploaded details are kept separate from synced ones, and each upload is recorded in the audit log.</p></div><button type="button" class="btn sm ghost" data-close>Close</button></div>';
+    out += '<ol class="small" style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px"><li>Download the template. It opens in Excel and already has the right column names and a sample row.</li><li>Add one row for each employee in ' + h(unit.name) + '. Use email addresses for the lead and the responsible director. Save it as a CSV file (in Excel: File, Save As, CSV UTF-8).</li><li>Choose the file. You\'ll see what will be added or updated, and any rows that need fixing, before anything is saved.</li></ol>';
+    out += '<div class="row" style="gap:8px"><button type="button" class="btn" data-template>Download template</button><label class="btn primary" for="file" style="cursor:pointer">Choose CSV file</label><input type="file" id="file" accept=".csv,text/csv" style="position:absolute;width:1px;height:1px;opacity:0"><span class="small muted">' + (fileName ? h(fileName) : 'No file chosen') + '</span></div>';
+    out += '<details class="small"><summary>Columns and rules</summary><div class="table-box" style="margin-top:8px"><table><thead><tr><th scope="col">Column</th><th scope="col">Required</th><th scope="col">Rule</th></tr></thead><tbody>' +
+      [['Employee ID', 'Yes', 'Unique. Used to match the same person in later uploads.'], ['Full name', 'Yes', ''], ['Company email', 'Yes', 'Must end in @' + DOMAIN + '. Unique.'], ['Job title', 'Yes', ''], ['Department', 'Yes', 'Must be ' + unit.name + ' on this page.'], ['Team', 'Yes', 'For example Engineering or Delivery.'],
+       ['Lead email', 'Yes', 'Someone already in the system, or another row in the same file.'], ['Responsible director email', 'Yes', 'As for the lead.'], ['Client or project', 'No', P.CLIENTS.join(', ') + '.'], ['Start date', 'Yes', 'Written as 2026-11-03.'], ['Employment status', 'Yes', 'active, on_leave or terminated. A terminated person loses access.']]
+      .map(function (r) { return '<tr><th scope="row">' + h(r[0]) + '</th><td>' + r[1] + '</td><td>' + h(r[2]) + '</td></tr>'; }).join('') + '</tbody></table></div><p class="muted" style="margin-top:8px">Up to ' + MAX_ROWS + ' rows and 2 MB per file. Salary, bank and other personal details must not be included.</p></details>';
+    if (preview) {
+      if (preview.fileError) out += P.banner('bad', 'error', '<b>This file can\'t be used.</b> ' + h(preview.fileError));
+      else {
+        out += '<div class="an-avgs"><div class="an-avg"><span class="xs muted">New employees</span><b class="num">' + preview.added + '</b></div><div class="an-avg"><span class="xs muted">Updated</span><b class="num">' + preview.updated + '</b></div><div class="an-avg"><span class="xs muted">Rows to fix</span><b class="num">' + preview.bad.length + '</b></div></div>';
+        if (preview.bad.length) out += '<div class="stack-sm"><h3>Rows to fix</h3><p class="small muted">These rows won\'t be imported. Fix them in the file and upload it again; rows already imported are matched by Employee ID and updated, not added twice.</p><div class="table-box"><table><thead><tr><th scope="col">Row</th><th scope="col">Name</th><th scope="col">What to fix</th></tr></thead><tbody>' +
+          preview.bad.map(function (b) { return '<tr><td class="num">' + b.line + '</td><th scope="row">' + h(b.name) + '</th><td>' + b.errs.map(h).join('<br>') + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
+        if (preview.good.length) out += '<div class="stack-sm"><h3>Ready to import</h3><div class="table-box"><table><thead><tr><th scope="col">Row</th><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Team</th><th scope="col">Lead</th><th scope="col">Responsible director</th><th scope="col">Change</th></tr></thead><tbody>' +
+          preview.good.slice(0, 10).map(function (g) { return '<tr><td class="num">' + g.line + '</td><th scope="row">' + h(g.name) + '</th><td>' + h(g.email) + '</td><td>' + h(g.team) + '</td><td>' + h(nameFor(g.lead)) + '</td><td>' + h(nameFor(g.director)) + '</td><td>' + (g.isNew ? 'New' : 'Update') + '</td></tr>'; }).join('') + '</tbody></table></div>' +
+          (preview.good.length > 10 ? '<p class="small muted">And ' + (preview.good.length - 10) + ' more.</p>' : '') +
+          '<div class="row" style="gap:8px"><button type="button" class="btn primary" data-import>Import ' + preview.good.length + (preview.good.length === 1 ? ' employee' : ' employees') + '</button><button type="button" class="btn" data-cancel>Cancel</button></div></div>';
+      }
+    }
+    return out + '</section>';
+  }
+
+  function render() {
+    var people = peopleList(), fromFile = uploaded.length;
+    var html = '<div class="row between" style="align-items:flex-end"><div class="stack-sm"><div class="crumbs"><a href="hr.html">' + h(unit.name) + '</a> / People and sync</div><h1>' + h(unit.name) + ': People and sync</h1>' +
+      '<p class="muted">Employee details, including the lead and the responsible director for each person, come from the HR system (a mock service in this version). Last sync: ' + h(lastSync) + '. If the HR system can\'t be reached, upload a file instead.</p></div>' +
+      '<div class="row" style="gap:8px"><button type="button" class="btn" data-panel' + (panel ? ' aria-expanded="true"' : ' aria-expanded="false"') + '>Upload employees</button><button type="button" class="btn primary" data-sync' + (syncing ? ' disabled' : '') + '>' + (syncing ? 'Syncing…' : 'Run sync now') + '</button></div></div>' + result;
+    if (panel) html += uploadPanel();
+    html += '<div class="table-box"><table style="min-width:1100px"><thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Job title</th><th scope="col">Lead</th><th scope="col">Responsible director</th><th scope="col">Source</th><th scope="col">Invite</th></tr></thead><tbody>' +
+      people.map(function (p, i) {
+        var inv = p.status === 'terminated' ? '<span class="chip">' + P.icon('x') + 'No access (left)</span>'
+          : p.invite === 'accepted' ? '<span class="chip ok">' + P.icon('check') + 'Accepted</span>'
+          : p.invite === 'sent' ? '<div class="row" style="gap:8px"><span class="chip warn">' + P.icon('clock') + 'Sent, not accepted</span><button type="button" class="btn sm" data-invite="' + i + '">Resend invite</button></div>'
+          : '<div class="row" style="gap:8px"><span class="chip">' + P.icon('inbox') + 'Not sent</span><button type="button" class="btn sm" data-invite="' + i + '">Send invite</button></div>';
+        return '<tr><th scope="row">' + h(p.name) + '</th><td>' + h(p.email) + '</td><td>' + h(p.title) + '</td><td>' + h(p.lead) + '</td><td>' + h(p.director) + '</td><td>' + (p.source === 'File upload' ? '<span class="chip warn">' + P.icon('file') + 'File upload</span>' : '<span class="small muted">HR system</span>') + '</td><td>' + inv + '</td></tr>';
+      }).join('') + '</tbody></table></div><p class="small muted">' + people.length + ' people in ' + h(unit.name) + (fromFile ? ', ' + fromFile + ' of them from file uploads' : '') + '.</p>';
+    content.innerHTML = html;
+  }
+
+  content.addEventListener('change', function (e) {
+    if (e.target.id !== 'file' || !e.target.files.length) return;
+    var file = e.target.files[0];
+    fileName = file.name; preview = null;
+    if (!/\.csv$/i.test(file.name)) { preview = { fileError: 'Choose a CSV file. In Excel, use File, Save As, and pick CSV UTF-8.' }; render(); return; }
+    if (file.size > MAX_BYTES) { preview = { fileError: 'The file is larger than 2 MB. Split it into smaller files.' }; render(); return; }
+    var reader = new FileReader();
+    reader.onload = function () { preview = check(parseCsv(String(reader.result))); render(); var s = document.getElementById('upload'); if (s) s.scrollIntoView({ block: 'start' }); };
+    reader.onerror = function () { preview = { fileError: 'The file couldn\'t be read. Try saving it again.' }; render(); };
+    reader.readAsText(file);
+  });
+  content.addEventListener('click', function (e) {
+    var t = e.target.closest('button');
+    if (!t) return;
+    var d = t.dataset;
+    if ('panel' in d) { panel = !panel; preview = null; fileName = ''; render(); if (panel) document.getElementById('upload').scrollIntoView({ block: 'start' }); }
+    else if ('close' in d || 'cancel' in d) { panel = 'cancel' in d; preview = null; fileName = ''; render(); }
+    else if ('template' in d) {
+      var blob = new Blob(['﻿' + templateCsv()], { type: 'text/csv;charset=utf-8' });
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'employee-upload-template-' + unit.key + '.csv';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+    }
+    else if ('import' in d && preview && preview.good.length) {
+      var n = preview.good.length, added = preview.added, updated = preview.updated, skipped = preview.bad.length;
+      P.dialog({
+        title: 'Import ' + n + (n === 1 ? ' employee?' : ' employees?'), confirm: 'Import', cancel: 'Go back',
+        body: '<p>' + added + ' will be added and ' + updated + ' updated in ' + h(unit.name) + '.' + (skipped ? ' ' + skipped + (skipped === 1 ? ' row needs' : ' rows need') + ' fixing and won\'t be imported.' : '') + ' New employees can then be sent an invite.</p>',
+        onConfirm: function () {
+          preview.good.forEach(function (g) {
+            var rec = { id: g.id, name: g.name, email: g.email, title: g.title, dept: g.dept, team: g.team, lead: g.lead, director: g.director, client: g.client, start: g.start, status: g.status, on: P.TODAY, by: P.viewer().name };
+            var at = -1; uploaded.forEach(function (u, i) { if (u.id === g.id || u.email.toLowerCase() === g.email.toLowerCase()) at = i; });
+            if (at > -1) { rec.invite = uploaded[at].invite; uploaded[at] = rec; } else uploaded.push(rec);
+          });
+          P.audit('people.uploaded', unit.name);
+          P.save();
+          panel = false; preview = null; fileName = '';
+          result = P.banner('ok', 'check', '<b>Import complete.</b> ' + added + ' added and ' + updated + ' updated in ' + h(unit.name) + ' from the file.' + (skipped ? ' ' + skipped + (skipped === 1 ? ' row was' : ' rows were') + ' skipped; fix and upload ' + (skipped === 1 ? 'it' : 'them') + ' again.' : '') + ' Send invites to new employees from the table below.');
+          render();
+        }
+      });
+    }
+    else if ('sync' in d) {
+      syncing = true; result = ''; render();
+      setTimeout(function () {
+        syncing = false; lastSync = P.date(P.TODAY) + ' at ' + P.clock();
+        result = P.banner('ok', 'check', '<b>Sync complete.</b> ' + peopleList().length + ' people in ' + h(unit.name) + ' checked: 0 added, 1 updated, 0 deactivated. No lead changes need approval.');
+        P.audit('sync.completed', unit.name); P.save(); render();
+      }, 900);
+    }
+    else if (d.invite !== undefined) {
+      var p = peopleList()[Number(d.invite)];
+      uploaded.forEach(function (u) { if (u.email.toLowerCase() === p.email.toLowerCase()) u.invite = 'sent'; });
+      P.audit('invite.sent', p.name); P.save(); render();
+      P.toast('Invite sent to ' + p.name);
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
