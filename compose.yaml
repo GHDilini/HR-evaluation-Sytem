@@ -1,0 +1,22 @@
+# Runs the clickable prototype (docs/prototype) in Docker.
+#
+# Start:  docker compose up -d --build     then open http://localhost:8767
+# Stop:   docker compose down
+#
+# The prototype folder is mounted into the container, so edits to its pages show
+# on the next browser reload without rebuilding. Rebuild only after changing the
+# Dockerfile or nginx.conf.
+
+name: performance-evaluation-system
+
+services:
+  prototype:
+    build:
+      context: ./docs/prototype
+    image: performance-evaluation-system/prototype:local
+    ports:
+      # Change the port with PROTOTYPE_PORT=8768 docker compose up -d
+      - "127.0.0.1:${PROTOTYPE_PORT:-8767}:8080"
+    volumes:
+      - ./docs/prototype:/usr/share/nginx/html:ro
+    restart: unless-stopped

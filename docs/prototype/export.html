@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review export</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css?v=9">
+</head>
+<body class="export">
+<script src="core.js?v=9"></script>
+<script>
+/* A finished review as one plain page, for printing or saving as a PDF. Opened from "Export to PDF". */
+(function () {
+  var P = window.PES, h = P.h, f = P.currentForm();
+  document.documentElement.setAttribute('data-theme', 'light');
+  if (!P.canExportPdf(f)) { document.body.innerHTML = '<p>This review can\'t be exported. Only a finished review can be exported, by the employee, their lead, HR or their responsible director.</p>'; return; }
+  var data = P.exportData(f);
+  document.title = data.file;
+  function cell(v) { return h(v === null || v === undefined ? '' : String(v)); }
+  var html = '<div class="bar"><span>To save this as a PDF, choose <b>Save as PDF</b> as the destination in the print window.</span><button type="button" class="btn primary" id="print">Print or save as PDF</button></div>';
+  html += '<h1>' + h(data.title) + '</h1><p class="small muted" style="margin:0">Exported on ' + P.date(P.TODAY) + ' by ' + h(P.viewer().name) + '. This review is done and can\'t be changed.</p>';
+  data.sheets.forEach(function (s) {
+    html += '<h2>' + h(s.name) + '</h2>';
+    if (s.side) html += '<table class="side"><tbody>' + s.rows.map(function (r) { return '<tr><th scope="row">' + cell(r[0]) + '</th><td>' + cell(r[1]) + '</td></tr>'; }).join('') + '</tbody></table>';
+    else if (s.rows.length < 2) html += '<p class="small muted">None.</p>';
+    else html += '<table><thead><tr>' + s.rows[0].map(function (c) { return '<th scope="col">' + cell(c) + '</th>'; }).join('') + '</tr></thead><tbody>' + s.rows.slice(1).map(function (r) { return '<tr>' + r.map(function (c, i) { return (i ? '<td>' : '<th scope="row">') + cell(c) + (i ? '</td>' : '</th>'); }).join('') + '</tr>'; }).join('') + '</tbody></table>';
+  });
+  document.body.insertAdjacentHTML('beforeend', html);
+  document.getElementById('print').addEventListener('click', function () { window.print(); });
+  if (/[?&]print=1/.test(window.location.search)) setTimeout(function () { window.print(); }, 500);
+})();
+</script>
+</body>
+</html>

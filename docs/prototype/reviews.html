@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Employee reviews</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css?v=9">
+</head>
+<body>
+<script src="core.js?v=9"></script>
+<script>
+/* Employee reviews: for HR and directors. A searchable, paged list of employees with their ratings by year.
+   Choosing an employee opens that person's analysis (reviews.html?e=key). Built to stay usable with a few hundred employees. */
+(function () {
+  var P = window.PES, h = P.h;
+  var content = P.page({ id: 'reviews' });
+  var scope = P.reviewScope();
+  if (!scope) return P.denied(content);
+
+  var Y = P.YEAR, PER_PAGE = 10;
+  // HR sees every employee. A director sees their own department.
+  // HR works in one department at a time, chosen from the menu.
+  var unit = scope.all ? P.hrUnit() : null;
+  var rows = P.companyRows().filter(function (r) { return scope.all ? r.unit === unit.name : r.directorId === scope.director; });
+  rows.forEach(function (r) {
+    r.pts = P.ratingsFor(r);
+    var by = {}; r.pts.forEach(function (p) { by[p.year] = p; });
+    r.last = by[Y - 1] ? by[Y - 1].value : null;
+    r.now = by[Y] ? by[Y].value : null;
+    r.pending = !!(by[Y] && by[Y].pending);
+    r.change = r.last !== null && r.now !== null ? Math.round((r.now - r.last) * 10) / 10 : null;
+  });
+  function uniq(key) { return rows.map(function (r) { return r[key]; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).sort(); }
+
+  var saved = {}, memo = 'pes-reviews-' + (unit ? unit.key : 'dept');
+  try { saved = JSON.parse(window.sessionStorage.getItem(memo) || '{}'); } catch (e) { saved = {}; }
+  var filter = { name: saved.name || '', client: saved.client || '', dept: saved.dept || '', lead: saved.lead || '', director: saved.director || '', sort: saved.sort || 'name' }, pg = saved.pg || 0;
+  function remember() { try { window.sessionStorage.setItem(memo, JSON.stringify({ name: filter.name, client: filter.client, dept: filter.dept, lead: filter.lead, director: filter.director, sort: filter.sort, pg: pg })); } catch (e) { /* not essential */ } }
+
+  function rate(v, pending) { return v === null ? '<span class="muted">None yet</span>' : '<b class="num">' + v.toFixed(1) + '</b> <span class="small">' + h(P.ratingLabel(Math.round(v))) + '</span>' + (pending ? ' <span class="xs muted">(not signed off)</span>' : ''); }
+  function changeHtml(c) { return c === null ? '<span class="muted">No comparison</span>' : '<span class="an-diff ' + (c > 0 ? 'up' : c < 0 ? 'down' : '') + '" style="font-size:14px">' + (c > 0 ? 'Up ' + c.toFixed(1) : c < 0 ? 'Down ' + Math.abs(c).toFixed(1) : 'No change') + '</span>'; }
+
+  /* ---------- the list ---------- */
+  function matches() {
+    var q = filter.name.trim().toLowerCase();
+    var list = rows.filter(function (r) { return (!q || r.employee.toLowerCase().indexOf(q) > -1) && (!filter.client || r.client === filter.client) && (!filter.dept || r.dept === filter.dept) && (!filter.lead || r.lead === filter.lead) && (!filter.director || r.director === filter.director); });
+    var by = filter.sort;
+    list.sort(function (a, b) {
+      if (by === 'now') return (b.now === null ? -9 : b.now) - (a.now === null ? -9 : a.now) || a.employee.localeCompare(b.employee);
+      if (by === 'up') return (b.change === null ? -9 : b.change) - (a.change === null ? -9 : a.change) || a.employee.localeCompare(b.employee);
+      if (by === 'down') return (a.change === null ? 9 : a.change) - (b.change === null ? 9 : b.change) || a.employee.localeCompare(b.employee);
+      return a.employee.localeCompare(b.employee);
+    });
+    return list;
+  }
+  function tableHtml() {
+    var list = matches();
+    if (!list.length) return P.empty('inbox', 'No employees match these filters');
+    var pages = Math.ceil(list.length / PER_PAGE);
+    if (pg > pages - 1) pg = pages - 1;
+    var from = pg * PER_PAGE, to = Math.min(from + PER_PAGE, list.length);
+    // With many pages, show the first, the last and the ones around the current page.
+    var nums = '', lastShown = -1;
+    for (var i = 0; i < pages; i++) {
+      if (i !== 0 && i !== pages - 1 && Math.abs(i - pg) > 1) continue;
+      if (i - lastShown > 1) nums += '<span class="muted" aria-hidden="true">…</span>';
+      nums += '<button type="button" class="btn sm' + (i === pg ? ' primary' : '') + '" data-pg="' + i + '"' + (i === pg ? ' aria-current="page"' : '') + ' aria-label="Page ' + (i + 1) + '">' + (i + 1) + '</button>';
+      lastShown = i;
+    }
+    return '<div class="table-box"><table style="min-width:980px"><thead><tr><th scope="col">Employee</th><th scope="col">Client or project</th>' + (scope.all ? '<th scope="col">Team</th>' : '') + '<th scope="col">Lead</th><th scope="col">' + (Y - 1) + ' overall</th><th scope="col">' + Y + ' overall</th><th scope="col">Change</th><th scope="col">Stage</th></tr></thead><tbody>' +
+      list.slice(from, to).map(function (r) {
+        return '<tr><th scope="row"><button type="button" class="btn sm ghost" data-emp="' + h(r.key) + '" style="padding-left:0;color:var(--primary);min-height:0;text-align:left">' + h(r.employee) + '</button><div class="xs muted">' + h(r.title) + '</div></th><td>' + h(r.client) + '</td>' + (scope.all ? '<td>' + h(r.dept) + '</td>' : '') + '<td>' + h(r.lead) + '</td><td style="white-space:nowrap">' + rate(r.last) + '</td><td style="white-space:nowrap">' + rate(r.now, r.pending) + '</td><td style="white-space:nowrap">' + changeHtml(r.change) + '</td><td>' + P.chip(r.stage) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<nav class="pager" aria-label="Pages"><span class="small muted">Showing ' + (from + 1) + ' to ' + to + ' of ' + list.length + (list.length === rows.length ? ' employees' : ' matching employees (' + rows.length + ' in total)') + '</span>' +
+      (pages > 1 ? '<div class="row" style="gap:6px"><button type="button" class="btn sm" data-pg="' + (pg - 1) + '"' + (pg === 0 ? ' disabled' : '') + '>Previous</button>' + nums + '<button type="button" class="btn sm" data-pg="' + (pg + 1) + '"' + (pg === pages - 1 ? ' disabled' : '') + '>Next</button></div>' : '') + '</nav>';
+  }
+  function select(id, label, all, values, cur) {
+    return '<div class="field" style="flex:0 1 200px"><label for="' + id + '">' + label + '</label><select class="input" id="' + id + '"><option value="">' + all + '</option>' + values.map(function (v) { return '<option' + (v === cur ? ' selected' : '') + '>' + h(v) + '</option>'; }).join('') + '</select></div>';
+  }
+  function listPage() {
+    var done = rows.filter(function (r) { return r.now !== null; }), up = done.filter(function (r) { return r.change > 0; }).length, down = done.filter(function (r) { return r.change !== null && r.change < 0; }).length;
+    var avg = done.length ? done.reduce(function (a, r) { return a + r.now; }, 0) / done.length : null;
+    var html = P.head((scope.all ? h(unit.name) : 'My reportees') + ' / Employee reviews', scope.all ? h(unit.name) + ': Employee reviews' : 'Employee reviews');
+    html += '<p class="muted">' + (scope.all ? 'Every employee in ' + h(unit.name) : 'Every employee you are the responsible director for') + ', with the overall final rating for last year and this year. Search or filter to find someone, then choose their name to see their performance from the first evaluation to the current one.</p>';
+    html += '<div class="an-avgs"><div class="an-avg"><span class="xs muted">Employees</span><b class="num">' + rows.length + '</b></div><div class="an-avg"><span class="xs muted">With a ' + Y + ' rating</span><b class="num">' + done.length + '</b></div><div class="an-avg"><span class="xs muted">Average ' + Y + ' rating</span><b class="num">' + (avg ? avg.toFixed(1) : 'None') + '</b></div><div class="an-avg"><span class="xs muted">Rated higher than ' + (Y - 1) + '</span><b class="num">' + up + '</b></div><div class="an-avg"><span class="xs muted">Rated lower than ' + (Y - 1) + '</span><b class="num">' + down + '</b></div></div>';
+    html += '<div class="row" style="align-items:flex-end;gap:16px"><div class="field" style="flex:1 1 240px;max-width:320px"><label for="f-name">Search by employee name</label><input class="input" id="f-name" type="search" autocomplete="off" value="' + h(filter.name) + '"></div>' +
+      select('f-client', 'Client or project', 'All clients', P.CLIENTS, filter.client) + (scope.all ? select('f-dept', 'Team', 'All teams', uniq('dept'), filter.dept) : '') + select('f-lead', 'Lead', 'All leads', uniq('lead'), filter.lead) + (scope.all ? select('f-director', 'Responsible director', 'All directors', uniq('director'), filter.director) : '') +
+      '<div class="field" style="flex:0 1 220px"><label for="f-sort">Sort by</label><select class="input" id="f-sort">' + [['name', 'Name, A to Z'], ['now', 'Highest ' + Y + ' rating'], ['up', 'Biggest improvement'], ['down', 'Biggest drop']].map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === filter.sort ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div></div>';
+    html += '<div id="rows" class="stack-md">' + tableHtml() + '</div>';
+    html += '<p class="small muted">A ' + Y + ' rating appears once the lead has submitted the final ratings. In this prototype, five employees have full made-up records; the rest are sample rows with a growth chart only.</p>';
+    content.innerHTML = html;
+  }
+  function refilter() {
+    filter.name = document.getElementById('f-name').value;
+    filter.client = document.getElementById('f-client').value;
+    filter.dept = scope.all ? document.getElementById('f-dept').value : '';
+    filter.lead = document.getElementById('f-lead').value;
+    filter.director = scope.all ? document.getElementById('f-director').value : '';
+    filter.sort = document.getElementById('f-sort').value;
+    pg = 0; remember();
+    document.getElementById('rows').innerHTML = tableHtml();
+  }
+
+  /* ---------- one employee's analysis ---------- */
+  function detailPage(r) {
+    var f = r.id ? P.formOf(r.id) : null;
+    document.title = 'Employee reviews - ' + r.employee;
+    var html = P.head('<a href="reviews.html">Employee reviews</a> / ' + h(r.employee), h(r.employee), P.chip(r.stage, true));
+    html += '<div class="row small muted" style="gap:8px 28px"><span>' + h(r.title) + '</span><span>Department: ' + h(r.unit) + '</span><span>Team: ' + h(r.dept) + '</span><span>Client or project: ' + h(r.client) + '</span><span>Lead: ' + h(r.lead) + '</span><span>Responsible director: ' + h(r.director) + '</span></div>';
+    html += '<div class="an-avgs"><div class="an-avg"><span class="xs muted">' + (Y - 1) + ' overall</span><b class="num">' + (r.last === null ? 'None' : r.last.toFixed(1)) + '</b></div><div class="an-avg"><span class="xs muted">' + Y + ' overall' + (r.pending ? ' (not signed off)' : '') + '</span><b class="num">' + (r.now === null ? 'None yet' : r.now.toFixed(1)) + '</b></div><div class="an-avg"><span class="xs muted">Change</span><b class="num">' + (r.change === null ? 'None' : (r.change > 0 ? '+' : '') + r.change.toFixed(1)) + '</b></div></div>';
+    html += r.pts.length ? P.growthChart(r.pts, r.employee) : '<section class="card soft"><div class="stack-sm"><h2>Performance growth</h2><p class="small muted">No completed evaluation yet. The chart appears after the first one.</p></div></section>';
+    if (f) {
+      html += P.analysisChart(f);
+      html += '<div class="row" style="gap:8px"><button type="button" class="btn" data-history="' + h(r.id) + '">Open full history</button><button type="button" class="btn" data-review="' + h(r.id) + '">Open ' + Y + ' review</button></div>';
+    } else html += '<p class="small muted">This is a sample row, so only the growth chart is shown. Employees with full records also show the year comparison, KPI progress and each year\'s review.</p>';
+    html += '<a class="btn sm" href="reviews.html" style="align-self:flex-start">Back to Employee reviews</a>';
+    content.innerHTML = html;
+  }
+
+  var want = (window.location.search.match(/[?&]e=([^&]+)/) || [])[1];
+  var chosen = want ? rows.filter(function (r) { return r.key === decodeURIComponent(want); })[0] : null;
+  if (want && !chosen) return P.denied(content);
+  if (chosen) { P.audit('reviews.opened', chosen.employee); P.save(); detailPage(chosen); } else listPage();
+
+  content.addEventListener('change', function (e) { if (/^f-/.test(e.target.id)) refilter(); });
+  content.addEventListener('input', function (e) { if (e.target.id === 'f-name') refilter(); });
+  content.addEventListener('click', function (e) {
+    var p = e.target.closest('[data-pg]');
+    if (p) { pg = Number(p.dataset.pg); remember(); document.getElementById('rows').innerHTML = tableHtml(); var cur = document.querySelector('[data-pg][aria-current]'); if (cur) cur.focus(); return; }
+    var emp = e.target.closest('[data-emp]');
+    if (emp) { remember(); window.location.href = 'reviews.html?e=' + encodeURIComponent(emp.dataset.emp); return; }
+    var hi = e.target.closest('[data-history]');
+    if (hi) { P.state.historyPerson = hi.dataset.history; return P.go('history.html'); }
+    var rv = e.target.closest('[data-review]');
+    if (rv) { var f = P.formOf(rv.dataset.review); P.openForm(f.id, ['kpi_setup', 'blind', 'revealed'].indexOf(f.stage) > -1 ? 'form.html' : 'final.html'); }
+  });
+})();
+</script>
+</body>
+</html>

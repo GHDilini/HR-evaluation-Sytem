@@ -1,0 +1,9 @@
+# Only the HTML, CSS and JavaScript pages go into the image.
+serve.py
+Dockerfile
+.dockerignore
+*.md
+*.zip
+.env
+.env.*
+.DS_Store

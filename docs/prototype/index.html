@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performance Evaluations Prototype</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css?v=9">
+</head>
+<body>
+<div class="auth">
+  <div class="auth-col">
+    <div class="brand" style="padding:0"><span class="brand-mark"></span>Performance Evaluations</div>
+    <form class="card" id="sign-in" novalidate>
+      <div class="stack-sm">
+        <h1>Sign in</h1>
+        <p class="small muted">Use your company email and the password you chose.</p>
+      </div>
+      <div id="sign-in-error" hidden></div>
+      <div class="field">
+        <label for="login-email">Company email</label>
+        <input class="input" id="login-email" type="email" autocomplete="username" placeholder="name@example.test">
+      </div>
+      <div class="field">
+        <label for="login-password">Password</label>
+        <input class="input" id="login-password" type="password" autocomplete="off">
+        <p class="small muted">After 5 failed attempts, sign-in is blocked for 15 minutes.</p>
+      </div>
+      <button class="btn primary" type="submit">Sign in</button>
+      <button class="btn ghost" type="button" id="forgot" style="align-self:flex-start;padding-left:0;color:var(--primary)">Forgot your password?</button>
+    </form>
+    <div class="demo">
+      <div class="xs muted">Demo only</div>
+      <div class="field">
+        <label for="demo-person">Sign in as a sample person</label>
+        <select class="input" id="demo-person"></select>
+      </div>
+      <p class="small muted">The prototype has no real accounts, so the password box is ignored. Choose a person and press Sign in.</p>
+      <button class="btn sm" type="button" id="show-errors" style="align-self:flex-start">Show the error messages</button>
+    </div>
+  </div>
+</div>
+<script src="core.js?v=9"></script>
+<script>
+(function () {
+  var P = window.PES;
+  P.applyTheme();
+  var pick = document.getElementById('demo-person'), email = document.getElementById('login-email'), errBox = document.getElementById('sign-in-error');
+  pick.innerHTML = P.DEMO_USERS.map(function (id) {
+    var p = P.PEOPLE[id];
+    return '<option value="' + id + '"' + (id === P.state.viewer ? ' selected' : '') + '>' + P.h(p.name) + (p.isHR ? ' (HR)' : p.isLead ? ' (lead)' : ' (employee)') + '</option>';
+  }).join('');
+  function sync() { email.value = P.PEOPLE[pick.value].email; }
+  pick.addEventListener('change', sync);
+  sync();
+  document.getElementById('sign-in').addEventListener('submit', function (e) {
+    e.preventDefault();
+    P.state.viewer = pick.value;
+    P.state.currentForm = null;
+    P.state.historyPerson = null;
+    P.go('tasks.html');
+  });
+  var shown = 0;
+  document.getElementById('show-errors').addEventListener('click', function () {
+    shown = (shown % 2) + 1;
+    errBox.hidden = false;
+    errBox.innerHTML = shown === 1
+      ? '<div class="banner bad" role="alert">' + P.icon('error', 'lg') + '<span>Email or password is incorrect. Check both and try again.</span></div>'
+      : '<div class="banner warn" role="alert">' + P.icon('lock', 'lg') + '<span>Too many attempts. You can try again in 12 minutes.</span></div>';
+  });
+  document.getElementById('forgot').addEventListener('click', function () {
+    P.dialog({ title: 'Reset your password', cancel: 'Close', body: '<p>In the real system you enter your company email and we send a reset link. The message is the same whether or not the email exists, so nobody can check who has an account.</p>' });
+  });
+})();
+</script>
+</body>
+</html>
